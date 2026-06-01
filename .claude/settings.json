@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NonInteractive -File scripts/auto/detect-patterns.ps1"
+          }
+        ]
+      }
+    ]
+  }
+}

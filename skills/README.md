@@ -1,0 +1,136 @@
+# automate-repeat
+
+A Claude Code skill that watches your session transcript for repeated tool-call patterns and offers to generate a reusable script — turning future repetitions from token-cost operations into zero-cost script invocations.
+
+---
+
+## What it does
+
+Every time Claude performs a repetitive operation (running the same shell command shape multiple times, reading files of the same pattern, etc.), tokens are spent that add up across a session. `automate-repeat` fixes this by:
+
+1. **Detecting patterns passively** — a lightweight hook script runs on every user prompt, reads the session transcript, and fingerprints tool calls. No LLM is involved in detection.
+2. **Offering automation at the right moment** — when a pattern occurs 3 or more times for the first time, the suggestion is injected into Claude's context so it can lead its next response with an offer.
+3. **Generating a parameterized script on request** — one LLM call produces a named script saved to `scripts/auto/`, ready to invoke manually for all future repetitions.
+
+### How fingerprinting works
+
+Tool calls are normalized into a shape fingerprint:
+
+| Raw call | Fingerprint |
+|---|---|
+| `Bash("mv *.txt *.md")` | `Bash:mv:EXT EXT` |
+| `Bash("mv *.log *.bak")` | `Bash:mv:EXT EXT` ← same |
+| `Read(file_path="src/foo.ts")` | `Read:PATH` |
+| `Edit(file_path="src/a.ts", old="x", new="y")` | `Edit:PATH:STR→STR` |
+
+Varying values (paths, extensions, quoted strings, numbers) are replaced with typed tokens. The base command verb is preserved so `mv` and `cp` stay distinct.
+
+---
+
+## Requirements
+
+| Requirement | Details |
+|---|---|
+| Claude Code | Any recent version with hook support |
+| PowerShell 5.1+ | Required on Windows for `detect-patterns.ps1` |
+| bash | Required on Linux/Mac for `detect-patterns.sh` |
+| jq | Recommended on Unix (falls back to grep-based extraction if absent) |
+
+---
+
+## Installation
+
+Run the init subcommand once per project:
+
+```
+/automate-repeat init
+```
+
+This will:
+
+1. Create `scripts/auto/detect-patterns.ps1` (Windows) or `scripts/auto/detect-patterns.sh` (Unix)
+2. Register the script as a `UserPromptSubmit` hook in `.claude/settings.json`
+3. Append an awareness note to any other skill files in `skills/` so they defer automation suggestions to this skill
+
+The hook takes effect immediately for the current session (no restart required after the first prompt).
+
+To install the skill command itself, copy `skills/automate-repeat.md` to `.claude/commands/automate-repeat.md` in your project.
+
+---
+
+## Subcommands
+
+| Command | What it does |
+|---|---|
+| `/automate-repeat init` | Wires the hook and patches sibling skills (run once per project) |
+| `/automate-repeat detect` | Manually show current patterns and counts |
+| `/automate-repeat generate` | Generate a script for a named pattern |
+
+---
+
+## Example
+
+You're working in a session and Claude has run several file-rename commands:
+
+```
+Bash("mv reports-2024-01.txt reports-2024-01.md")
+Bash("mv reports-2024-02.txt reports-2024-02.md")
+Bash("mv reports-2024-03.txt reports-2024-03.md")
+```
+
+On the next prompt, Claude leads its response with:
+
+> **Automation offer**
+>
+> I've noticed the pattern `Bash:mv:EXT EXT` has occurred 3 times:
+> - `mv reports-2024-01.txt reports-2024-01.md`
+> - `mv reports-2024-02.txt reports-2024-02.md`
+> - `mv reports-2024-03.txt reports-2024-03.md`
+>
+> I can generate `scripts/auto/bash-mv-ext.ps1` with `$FromExt` and `$ToExt` parameters so future renames are a single script call. Want me to generate this script?
+
+If you say yes, the generated script is saved and confirmed:
+
+```powershell
+# scripts/auto/bash-mv-ext.ps1
+# Usage: .\bash-mv-ext.ps1 -FromExt txt -ToExt md
+param(
+    [Parameter(Mandatory)] [string] $FromExt,
+    [Parameter(Mandatory)] [string] $ToExt
+)
+Get-ChildItem "*.$FromExt" | Rename-Item -NewName { $_.Name -replace "\.$FromExt$", ".$ToExt" }
+```
+
+Future renames cost zero tokens:
+
+```
+.\scripts\auto\bash-mv-ext.ps1 -FromExt csv -ToExt tsv
+```
+
+---
+
+## How the hook works
+
+The `UserPromptSubmit` hook fires before Claude processes each message. The detection script:
+
+1. Locates the current session's JSONL transcript under `~/.claude/projects/<encoded-project-path>/`
+2. Exits immediately if the transcript has fewer than 6 tool calls (threshold can't be reached)
+3. Parses `tool_use` entries, normalizes arguments into shape fingerprints, and counts occurrences
+4. Writes a session-scoped temp file to avoid re-reporting the same pattern on every subsequent prompt
+5. Prints `AUTOMATE_SUGGESTION: "<fingerprint>" has occurred N times.` to stdout when a pattern first crosses the threshold — Claude Code injects this into Claude's context
+
+---
+
+## File layout
+
+```
+skills/
+  automate-repeat.md     skill definition and init/generate/detect instructions
+  README.md              this file
+
+scripts/
+  auto/
+    detect-patterns.ps1  UserPromptSubmit hook (Windows)
+    detect-patterns.sh   UserPromptSubmit hook (Unix)
+    <generated>.ps1      scripts generated by the skill live here
+```
